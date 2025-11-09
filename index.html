@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Execution Trace → Mermaid Graph</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; margin: 1rem; line-height: 1.35; }
+  header { display:flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+  textarea { width: 100%; height: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+  .controls { display:flex; gap: .75rem; align-items:center; flex-wrap: wrap; }
+  .hint { color:#666; font-size: .9rem; }
+  #out { border: 1px solid #e0e0e0; border-radius: 8px; padding: .5rem; margin-top: 1rem; overflow: auto; }
+  .mermaid { /* Mermaid writes the SVG inside here */ }
+  /* Tooltip */
+  .tooltip {
+    position: fixed; z-index: 9999; pointer-events: none;
+    background: rgba(20,20,30,0.98); color: white; border-radius: 8px; padding: 10px 12px;
+    box-shadow: 0 6px 24px rgba(0,0,0,.25); max-width: 480px; font-size: 12.5px;
+  }
+  .tooltip table { border-collapse: collapse; }
+  .tooltip td { padding: 2px 6px; border: 0; vertical-align: top; white-space: nowrap; }
+  .tooltip td:first-child { color: #b9c2ff; font-weight: 600; }
+  .tooltip .pc { color:#9effa1; }
+  .tooltip .instr { color:#ffd27a; }
+  .bar { display:flex; gap:.75rem; align-items:center; flex-wrap: wrap; margin:.5rem 0; }
+  input[type="text"] { width: 20rem; max-width: 100%; }
+</style>
+
+
+
+
+
+
+
+
+
+<!-- Mermaid -->
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<script>
+  mermaid.initialize({
+    startOnLoad: false,
+    theme: 'default',
+    securityLevel: 'loose' // allow callbacks, needed for richer interactivity
+  });
+</script>
+</head>
+<body>
+<header>
+  <h1 style="margin:0">Trace → Control-Flow Graph</h1>
+</header>
+
+<div class="bar">
+  <input type="file" id="file" accept=".txt,.log,.trace" />
+  <button id="build">Build graph</button>
+  <label class="hint">Filter mnemonics:
+    <input type="text" id="mnFilter" value="b,bl,bx,beq,bne,bgt,blt,bge,ble" />
+  </label>
+</div>
+
+<textarea id="log" placeholder="Paste your trace log here…">
+=> 0x806625e:	cmp	r5, #3
+
+r0             0x2000000           33554432
+r1             0x853d62c           139712044
+r2             0x25                37
+r3             0x49                73
+r4             0x85a59d4           140138964
+r5             0x2                 2
+r6             0x30011d4           50336212
+r7             0x30011d0           50336208
+r8             0x0                 0
+r9             0x8060d54           134614356
+r10            0x0                 0
+r11            0x0                 0
+r12            0x853d624           139712036
+sp             0x30011a4           0x30011a4
+lr             0x80663bf           134636479
+pc             0x806625e           0x806625e
+cpsr           0x3f                63
+
+----------------------------------------------------- 
+=> 0x8066260:	bls.n	0x8066204
+
+r0             0x2000000           33554432
+r1             0x853d62c           139712044
+r2             0x25                37
+r3             0x49                73
+r4             0x85a59d4           140138964
+r5             0x2                 2
+r6             0x30011d4           50336212
+r7             0x30011d0           50336208
+r8             0x0                 0
+r9             0x8060d54           134614356
+r10            0x0                 0
+r11            0x0                 0
+r12            0x853d624           139712036
+sp             0x30011a4           0x30011a4
+lr             0x80663bf           134636479
+pc             0x8066260           0x8066260
+cpsr           0x8000003f          -2147483585
+
+----------------------------------------------------- 
+=> 0x8066204:	lsls	r0, r5, #3
+
+r0             0x2000000           33554432
+r1             0x853d62c           139712044
+r2             0x25                37
+r3             0x49                73
+r4             0x85a59d4           140138964
+r5             0x2                 2
+r6             0x30011d4           50336212
+r7             0x30011d0           50336208
+r8             0x0                 0
+r9             0x8060d54           134614356
+r10            0x0                 0
+r11            0x0                 0
+r12            0x853d624           139712036
+sp             0x30011a4           0x30011a4
+lr             0x80663bf           134636479
+pc             0x8066204           0x8066204
+cpsr           0x8000003f          -2147483585
+
+-----------------------------------------------------
+</textarea>
+
+<div id="out">
+  <div id="graph" class="mermaid" aria-live="polite"></div>
+</div>
+
+<script>
+function instructionExists(instr, tree) {
+  for (const branch of tree) {
+    for (const leaf of branch) {
+      if (instr.address === leaf.address) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+
+function parseArray(logText) {
+  const text = logText.value;                      // get its text content
+  const items = text.split("-----------------------------------------------------").map(i => i.trim())
+                                                                                   .filter(i => i.length > 0); ; //split by delimiter and filter whitespace
+
+  const parsed = items.map(item => {
+    // Address
+    const addressMatch = item.match(/=>\s*(0x[0-9a-fA-F]+)/);
+    const address = addressMatch?.[1] || null;
+
+    // Instruction
+    const instrMatch = item.match(/:\s*(.*?)\n/);
+    const instruction = instrMatch?.[1]?.trim() || null;
+
+    // Registers
+    const registers = {};
+    const regLines = item.match(/^r\d+\s+0x[0-9a-fA-F]+\s+\d+/gm) || [];
+    regLines.forEach(line => {
+      const [reg, hex, dec] = line.trim().split(/\s+/);
+      registers[reg] = { hex, dec: Number(dec) };
+    });
+    return { address, instruction, registers };
+  });
+  return parsed;
+}
+
+function blockify(parsedLog) {
+  const branchOps = ["b","bl","bx","beq","bne","bgt","blt","bge","ble"];
+  let blocks = [];
+  let current = [];
+  let i = 0
+  while (i < parsedLog.length) {
+	let curr = parsedLog[i];
+	let next = parsedLog[i + 1];
+	current.push(curr);
+	//const s = `${curr.address} ${curr.instruction}`;
+	let op = curr.instruction.split(/^([A-Za-z]+)(?=[.\s])/)[1]; // take mnemonic only
+	if (branchOps.includes(op)) {
+		let match = curr.instruction.match(/0x[0-9a-fA-F]+/);
+		let address = match?.[0];
+		if (address === next.address) {
+			blocks.push(current);
+			current = [];
+		}
+    }
+	i++;
+  }
+  if (current && !blocks.some(b => JSON.stringify(b) === JSON.stringify(current))){
+    blocks.push(current);
+  }
+  return blocks;
+};
+
+function mermaidify(blocks) {
+  let body = "classDiagram\n"
+  for (let i = 0; i < blocks.length; i++) {
+	const blockName = blocks[i][0].address;
+	if (i + 1 < blocks.length) {
+	  line =  `${blockName} --> ${blocks[i + 1][0].address}\n`
+	  if (!body.includes(line)) {
+        body += line;
+      }
+	}
+	for (let subBlock of blocks[i]) {
+      line = `${blockName}: ${subBlock.address} ${subBlock.instruction}\n`;
+      if (!body.includes(line)) {
+        body += line;
+      }
+	}
+  }
+  console.log(body);
+  return body;
+}
+
+function renderMermaid(diagram) {
+  const target = document.getElementById("graph");
+  mermaid.render("generatedGraph", diagram).then(({svg}) => {
+    target.innerHTML = svg;
+  });
+}
+
+function createDiagram() {
+  const logElem = document.getElementById('log');  // get the textarea element
+  let tree = parseArray(logElem);
+  let blocks = blockify(tree);
+  let diagram = mermaidify(blocks);
+  renderMermaid(diagram);
+}
+
+document.getElementById('build').addEventListener('click', () => {
+  createDiagram();
+});
+
+</script>
+</body>
+</html>
